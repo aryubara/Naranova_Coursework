@@ -4,6 +4,11 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
 
 #include "errors.h"
 #include "storage.h"
@@ -187,6 +192,23 @@ size_t naytiZapisiPoInn(const string &fileName, const string &inn,
     }
     return sovpadeniy;
 }
+size_t naytiZapisiPoNazvaniyu(const string &fileName, const string &namePart,
+                                const function<void(const KartochkaAudita &)> &onMatch) {
+    ifstream in = otkrytDlyaChtenia(fileName, "Поиск по названию");
+    size_t matched = 0;
+    KartochkaAudita rec = {};
+    QString query = vStrokuQt(namePart).toLower();
+
+    while (prochitatOneZapis(in, rec, fileName, "Поиск по названию")) {
+        QString company = vStrokuQt(rec.companyName).toLower();
+        if (company.contains(query)) {
+            onMatch(rec);
+            matched++;
+        }
+    }
+    return matched;
+}
+
 
 size_t sformirovatFailRiska(const string &file_istochik, const string &itogoviy_file) {
     const string operation = "Формирование файла риска";
@@ -420,157 +442,153 @@ void exportOtchetRiskovVTextFile(const string &filePath, uint32_t index_sootvets
     out.close();
 }
 
-static string ubratProbelyPoKrayam(const string &s) {
-    size_t start = s.find_first_not_of(" \t\r\n");//первая буква которая не пробел,перенос
-    if (start == string::npos) { //npos-ничего не найдено
-        return "";
-    }
-    size_t end = s.find_last_not_of(" \t\r\n");//последняя буква которая не...
-    return s.substr(start, end - start + 1);
-}
-
-size_t exportZapisiVTextFile(const string &file_istochik, const string &txtFilePath) {
-    const string operation = "Экспорт записей в текст";
-    if (txtFilePath.empty()) {
-        throw ErrorZapisiFile(operation, txtFilePath);
+size_t exportZapisiVJsonFile(const string &sourceFile, const string &jsonFilePath) {
+    const string operation = "Экспорт записей в JSON";
+    if (jsonFilePath.empty()) {
+        throw ErrorZapisiFile(operation, jsonFilePath);
     }
 
-    ifstream in = otkrytDlyaChtenia(file_istochik, operation);
-    ofstream out(txtFilePath, ios::out | ios::trunc);
-    if (!out.is_open()) {
-        throw ErrorZapisiFile(operation, txtFilePath);
-    }
+    ifstream in = otkrytDlyaChtenia(sourceFile, operation);
+    QJsonArray companiesArray;
+    size_t count = 0;
 
-    out << "Отчет по проверкам управляющих компаний (АС \"Аудит-УК\")\n";
-    out << "Формат строки: №. ИНН | Наименование УК | Дата аудита | Дома | Нарушения | Штрафы (руб.) | Индекс\n";
-    out << "----------------------------------------------------------------------------------------------------\n";
-    out << fixed << setprecision(2);
-
-    size_t poryuadkoviy_nomer_str = 0;
     KartochkaAudita rec = {};
-    while (prochitatOneZapis(in, rec, file_istochik, operation)) {
-        poryuadkoviy_nomer_str++;
-        out << poryuadkoviy_nomer_str << ". " << rec.inn << " | " << rec.companyName << " | " << rec.auditDate << " | "
-            << rec.housesCount << " | " << rec.CountNarusheniy << " | " << rec.summaShtrafov << " | "
-            << rec.IndexSootvetstviya << "\n";
+    while (prochitatOneZapis(in, rec, sourceFile, operation)) {
+        count++;
+        QJsonObject obj;
+        obj["inn"] = vStrokuQt(rec.inn);
+        obj["companyName"] = vStrokuQt(rec.companyName);
+        obj["auditDate"] = vStrokuQt(rec.auditDate);
+        obj["housesCount"] = (int)rec.housesCount;
+        obj["violationsCount"] = (int)rec.CountNarusheniy;
+        obj["fineAmount"] = rec.summaShtrafov;
+        obj["complianceScore"] = (int)rec.IndexSootvetstviya;
+
+        // Вложенный объект с чек-листом документов и систем защиты ИБ
+        QJsonObject checksObj;
+        checksObj["hasRegulationIB"] = rec.estReglamentIB;
+        checksObj["hasBitrix24Control"] = rec.estKontrolBitrix24;
+        checksObj["hasSecurityTools"] = rec.estSredstvaZashchity;
+        checksObj["hasIncidentJournal"] = rec.estZhurnalIncidentov;
+        obj["auditChecklist"] = checksObj;
+
+        companiesArray.append(obj);
     }
 
-    out.flush();
-    if (!out.good()) {
-        out.close();
-        throw ErrorZapisiFile(operation, txtFilePath);
+    QJsonObject rootObj;
+    rootObj["system"] = "АС Аудит-УК (Аудит ИБ)";
+    rootObj["standard"] = "Приказ ФСТЭК / ГОСТ Р 57580";
+    rootObj["totalRecords"] = (int)count;
+    rootObj["records"] = companiesArray;
+
+    QJsonDocument doc(rootObj);
+    QFile outFile(vStrokuQt(jsonFilePath));
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        throw ErrorZapisiFile(operation, jsonFilePath);
     }
-    out.close();
-    return poryuadkoviy_nomer_str;
+
+    outFile.write(doc.toJson(QJsonDocument::Indented));
+    outFile.close();
+    return count;
 }
 
-size_t importZapisi_IzTextFile(const string &txtFilePath, const string &itogoviy_file) {
-    const string operation = "Импорт записей из текста";
-    ifstream in(txtFilePath);
-    if (!in.is_open()) {
-        throw ErrorOtkrytiaFile(operation, txtFilePath);
+size_t importZapisi_IzJsonFile(const string &jsonFilePath, const string &targetFile) {
+    const string operation = "Импорт записей из JSON";
+    QFile inFile(vStrokuQt(jsonFilePath));
+    if (!inFile.open(QIODevice::ReadOnly)) {
+        throw ErrorOtkrytiaFile(operation, jsonFilePath);
     }
 
-    const string tempImportFile = itogoviy_file + ".import.tmp";//это новый
-    Deletefile(tempImportFile);//удаляем старый на всякий случай
+    QByteArray rawData = inFile.readAll();
+    inFile.close();
 
-    size_t zagruheno = 0;
-    size_t nomerStroki = 0;
-    string currentStroka;
+    QJsonParseError parseError;
+    QJsonDocument doc = QJsonDocument::fromJson(rawData, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        throw Obschaya_errorProgram("Ошибка разбора JSON-файла: " + parseError.errorString().toStdString());
+    }
+
+    QJsonObject rootObj = doc.object();
+    if (!rootObj.contains("records") || !rootObj["records"].isArray()) {
+        throw Obschaya_errorProgram("Неверная структура JSON: отсутствует массив \"records\".");
+    }
+
+    QJsonArray recordsArray = rootObj["records"].toArray();
+    if (recordsArray.isEmpty()) {
+        throw Obschaya_errorProgram("В выбранном JSON-файле нет записей для импорта.");
+    }
+
+    const string tempImportFile = targetFile + ".import.tmp";
+    Deletefile(tempImportFile);
+    size_t imported = 0;
 
     try {
-        while (getline(in, currentStroka)) {
-            nomerStroki++;
-            string clean_stroka = ubratProbelyPoKrayam(currentStroka);
-
-            if (clean_stroka.empty() || clean_stroka.find("Отчет") == 0 || clean_stroka.find("Формат") == 0 || clean_stroka[0] == '-') {
-                continue;
+        for (int i = 0; i < recordsArray.size(); i++) {
+            if (!recordsArray[i].isObject()) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + " в JSON должна быть объектом.");
             }
 
-            // если в начале строки стоит номер, отрезаем егo
-            size_t dot_probel = clean_stroka.find(". ");
-            if (dot_probel != string::npos && dot_probel <= 6) {
-                bool vse_tsifry = true;
-                for (size_t i = 0; i < dot_probel; i++) {
-                    if (clean_stroka[i] < '0' || clean_stroka[i] > '9') {
-                        vse_tsifry = false;
-                        break;
-                    }
-                }
-                if (vse_tsifry) {
-                    clean_stroka = ubratProbelyPoKrayam(clean_stroka.substr(dot_probel + 2));
-                }
+            QJsonObject obj = recordsArray[i].toObject();
+            string inn = izStrokiQt(obj.value("inn").toString());
+            string name = izStrokiQt(obj.value("companyName").toString());
+            string date = izStrokiQt(obj.value("auditDate").toString());
+
+            string reason;
+            if (!proveritInn(inn, reason)) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + " (ИНН): " + reason);
+            }
+            if (!proveritCompanyName(name, reason)) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + " (Наименование): " + reason);
+            }
+            if (!proveritDatuAudita(date, reason)) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + " (Дата аудита): " + reason);
             }
 
-            // разбиваем строку на части по символу |
-            vector<string> parts;
-            stringstream ss(clean_stroka);
-            string kusok;
-            while (getline(ss, kusok, '|')) {
-                parts.push_back(ubratProbelyPoKrayam(kusok));
+            int housesInt = obj.value("housesCount").toInt(-1);
+            int violationsInt = obj.value("violationsCount").toInt(-1);
+            double fine = obj.value("fineAmount").toDouble(-1.0);
+            int scoreInt = obj.value("complianceScore").toInt(-1);
+
+            if (housesInt < 0 || violationsInt < 0 || scoreInt < 0) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + ": некорректные числовые поля.");
             }
 
-            if (parts.size() != 7) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": ожидается 7 полей через разделитель '|'");
-            }
+            uint32_t houses = (uint32_t)housesInt;
+            uint32_t violations = (uint32_t)violationsInt;
+            uint32_t score = (uint32_t)scoreInt;
 
-            string prichina;
-            if (!proveritInn(parts[0], prichina)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + " (ИНН): " + prichina);
-            }
-            if (!proveritCompanyName(parts[1], prichina)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + " (Наименование УК): " + prichina);
-            }
-            if (!proveritDatuAudita(parts[2], prichina)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + " (Дата аудита): " + prichina);
-            }
-
-            uint32_t houses = 0;
-            uint32_t narusheniya = 0;
-            double shtrafy = 0.0;
-            uint32_t index_sootvetstviya = 0;
-
-            if (!prochitat_TseloeChislo(parts[3], houses)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": неверное число домов");
-            }
-            if (!prochitat_TseloeChislo(parts[4], narusheniya)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": неверное число нарушений");
-            }
-            if (!prochitatDrobnoeChislo(parts[5], shtrafy)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": неверная сумма штрафа");
-            }
-            if (!prochitat_TseloeChislo(parts[6], index_sootvetstviya)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": неверный индекс соответствия");
-            }
-
-            if (!proveritHousesCount(houses, prichina) || !proveritKolichestvoNarusheniy(narusheniya, prichina) ||
-                !proveritSummuShtrafov(shtrafy, prichina) || !proverit_IndexSootvetstviya(index_sootvetstviya, prichina)) {
-                throw Obschaya_errorProgram("Строка " + to_string(nomerStroki) + ": " + prichina);
+            if (!proveritHousesCount(houses, reason) || !proveritKolichestvoNarusheniy(violations, reason) ||
+                !proveritSummuShtrafov(fine, reason) || !proverit_IndexSootvetstviya(score, reason)) {
+                throw Obschaya_errorProgram("Запись №" + to_string(i + 1) + ": " + reason);
             }
 
             KartochkaAudita rec = {};
-            skopirovatStrokuVBufer(rec.inn, sizeof(rec.inn), parts[0]);
-            skopirovatStrokuVBufer(rec.companyName, sizeof(rec.companyName), parts[1]);
-            skopirovatStrokuVBufer(rec.auditDate, sizeof(rec.auditDate), parts[2]);
+            skopirovatStrokuVBufer(rec.inn, sizeof(rec.inn), inn);
+            skopirovatStrokuVBufer(rec.companyName, sizeof(rec.companyName), name);
+            skopirovatStrokuVBufer(rec.auditDate, sizeof(rec.auditDate), date);
             rec.housesCount = houses;
-            rec.CountNarusheniy = narusheniya;
-            rec.summaShtrafov = shtrafy;
-            rec.IndexSootvetstviya = index_sootvetstviya;
+            rec.CountNarusheniy = violations;
+            rec.summaShtrafov = fine;
+            rec.IndexSootvetstviya = score;
 
-            // сначала записываем проверенные записи во временный файл
+            // Читаем флажки проверки ИБ, если они есть в JSON
+            if (obj.contains("auditChecklist") && obj["auditChecklist"].isObject()) {
+                QJsonObject checksObj = obj["auditChecklist"].toObject();
+                rec.estReglamentIB = checksObj.value("hasRegulationIB").toBool(false);
+                rec.estKontrolBitrix24 = checksObj.value("hasBitrix24Control").toBool(false);
+                rec.estSredstvaZashchity = checksObj.value("hasSecurityTools").toBool(false);
+                rec.estZhurnalIncidentov = checksObj.value("hasIncidentJournal").toBool(false);
+            }
+
             dobavitZapisVFail_vEnd(tempImportFile, rec);
-            zagruheno++;
+            imported++;
         }
 
-        if (zagruheno == 0) {
-            throw Obschaya_errorProgram("В выбранном текстовом файле не найдено записей для импорта");
-        }
-
-        // если дошли до сюда то все строки прошли проверку поэтому переносим их в основной файл
+        // Все записи прошли проверку — переносим их в основной файл
         ifstream tempIn = otkrytDlyaChtenia(tempImportFile, operation);
-        KartochkaAudita proverennaya_zapis = {};
-        while (prochitatOneZapis(tempIn, proverennaya_zapis, tempImportFile, operation)) {
-            dobavitZapisVFail_vEnd(itogoviy_file, proverennaya_zapis);
+        KartochkaAudita validRec = {};
+        while (prochitatOneZapis(tempIn, validRec, tempImportFile, operation)) {
+            dobavitZapisVFail_vEnd(targetFile, validRec);
         }
         tempIn.close();
         Deletefile(tempImportFile);
@@ -579,5 +597,5 @@ size_t importZapisi_IzTextFile(const string &txtFilePath, const string &itogoviy
         throw;
     }
 
-    return zagruheno;
+    return imported;
 }

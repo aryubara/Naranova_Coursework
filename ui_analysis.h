@@ -9,3 +9,5 @@ void otkrytPoisk_po_Inn(QWidget* parent, QTableWidget* table, QLabel* viewTitleL
 void otkrytSortirovkuZapisey(QWidget* parent, QTableWidget* table, QLabel* viewTitleLabel, QStatusBar* statusBar);
 void otkrytFiltratsiyuZapisey(QWidget* parent, QTableWidget* table, QLabel* viewTitleLabel, QStatusBar* statusBar);
 void otkrytRaschetRiskov(QWidget* parent);
+void otkrytFormirovanieAktaOtsenki(QWidget* parent, QTableWidget* table, QStatusBar* statusBar);
+

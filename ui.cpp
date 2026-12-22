@@ -2,6 +2,9 @@
 
 #include <QApplication>
 #include <QFileDialog>
+#include <QPainter>
+#include <QPixmap>
+#include <QFile>
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -17,6 +20,7 @@
 #include <string>
 
 #include "errors.h"
+#include "auth.h"
 #include "processor.h"
 #include "record.h"
 #include "storage.h"
@@ -29,6 +33,130 @@ class GlavnoeOknoAudita : public QMainWindow {
 private:
     QLabel *viewTitleLabel;
     QTableWidget *table;
+    QLabel *avatarLabel;
+    QLabel *userLoginLabel;
+       
+    QString poluchitPutKAvatarke() const {
+    string login = poluchitTekushchiyLogin();
+    return vStrokuQt(PoluchitPut("avatar_" + login + ".png").string());
+    }
+
+    void obnovitKartochkuProfilya() {
+        QString loginQt = vStrokuQt(poluchitTekushchiyLogin());
+        userLoginLabel->setText("Аудитор: " + loginQt);
+
+        QPixmap pix(48, 48);
+        pix.fill(Qt::transparent);
+
+        QString avatarPath = poluchitPutKAvatarke();
+        QPixmap loaded;
+        if (QFile::exists(avatarPath) && loaded.load(avatarPath)) {
+            QPixmap scaled = loaded.scaled(48, 48, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            int x = (scaled.width() - 48) / 2;
+            int y = (scaled.height() - 48) / 2;
+            pix = scaled.copy(x, y, 48, 48);
+        } else {
+            // Рисуем аккуратную иконку с первой буквой логина, если фото не выбрано
+            QPainter p(&pix);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setBrush(QColor(43, 108, 176));
+            p.setPen(Qt::NoPen);
+            p.drawRoundedRect(0, 0, 48, 48, 24, 24);
+
+            p.setPen(Qt::white);
+            QFont f = font();
+            f.setBold(true);
+            f.setPointSize(16);
+            p.setFont(f);
+            QString firstLetter = loginQt.isEmpty() ? "A" : loginQt.left(1).toUpper();
+            p.drawText(pix.rect(), Qt::AlignCenter, firstLetter);
+        }
+
+        avatarLabel->setPixmap(pix);
+    }
+
+    void priOtkrytiiProfilya() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Профиль аудитора ИБ");
+        dlg.setMinimumWidth(380);
+
+        QVBoxLayout *layout = new QVBoxLayout(&dlg);
+
+        QLabel *previewAvatar = new QLabel();
+        previewAvatar->setFixedSize(96, 96);
+        previewAvatar->setAlignment(Qt::AlignCenter);
+        previewAvatar->setStyleSheet("border: 1px solid #cbd2d9; border-radius: 6px; background: #f8fafc;");
+
+        auto updatePreview = [&]() {
+            QString avatarPath = poluchitPutKAvatarke();
+            QPixmap loaded;
+            if (QFile::exists(avatarPath) && loaded.load(avatarPath)) {
+                previewAvatar->setPixmap(loaded.scaled(92, 92, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            } else {
+                previewAvatar->setPixmap(avatarLabel->pixmap(Qt::ReturnByValue).scaled(92, 92, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            }
+        };
+        updatePreview();
+
+        QHBoxLayout *topBox = new QHBoxLayout();
+        topBox->addWidget(previewAvatar);
+
+        QVBoxLayout *infoCol = new QVBoxLayout();
+        QLabel *loginInfo = new QLabel("<b>Логин:</b> " + vStrokuQt(poluchitTekushchiyLogin()));
+        QLabel *roleInfo = new QLabel("<b>Роль:</b> Аудитор ИБ (ГЖИ)");
+        QLabel *secInfo = new QLabel("<b>Защита:</b> SHA-256 + 16-байт соль");
+        infoCol->addWidget(loginInfo);
+        infoCol->addWidget(roleInfo);
+        infoCol->addWidget(secInfo);
+        infoCol->addStretch();
+        topBox->addLayout(infoCol);
+        layout->addLayout(topBox);
+
+        QHBoxLayout *photoBtns = new QHBoxLayout();
+        QPushButton *uploadBtn = new QPushButton("Загрузить аватарку...");
+        QPushButton *resetBtn = new QPushButton("Сбросить фото");
+        photoBtns->addWidget(uploadBtn);
+        photoBtns->addWidget(resetBtn);
+        layout->addLayout(photoBtns);
+
+        QPushButton *closeBtn = new QPushButton("Закрыть");
+        closeBtn->setDefault(true);
+        layout->addWidget(closeBtn);
+
+        QObject::connect(uploadBtn, &QPushButton::clicked, &dlg, [&]() {
+            QString imgPath = QFileDialog::getOpenFileName(&dlg, "Выберите изображение для аватарки", "",
+                                                           "Изображения (*.png *.jpg *.jpeg *.bmp);;Все файлы (*)");
+            if (imgPath.isEmpty()) {
+                return;
+            }
+            QPixmap img;
+            if (!img.load(imgPath)) {
+                pokazatOshibku(&dlg, "Ошибка", "Не удалось открыть выбранное изображение.");
+                return;
+            }
+            QString savePath = poluchitPutKAvatarke();
+            if (!img.save(savePath, "PNG")) {
+                pokazatOshibku(&dlg, "Ошибка", "Не удалось сохранить аватарку.");
+                return;
+            }
+            obnovitKartochkuProfilya();
+            updatePreview();
+            statusBar()->showMessage("Аватарка профиля обновлена");
+        });
+
+        QObject::connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
+            QString savePath = poluchitPutKAvatarke();
+            if (QFile::exists(savePath)) {
+                QFile::remove(savePath);
+            }
+            obnovitKartochkuProfilya();
+            updatePreview();
+            statusBar()->showMessage("Аватарка сброшена");
+        });
+
+        QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dlg.exec();
+    }
 
     size_t poluchitNomerVybrannoyStroki() const {
         int row = table->currentRow();
@@ -219,6 +347,8 @@ private:
     void priSortirovkeZapisey() { otkrytSortirovkuZapisey(this, table, viewTitleLabel, statusBar()); }
     void priFiltratsiiZapisey() { otkrytFiltratsiyuZapisey(this, table, viewTitleLabel, statusBar()); }
     void priRascheteRiskov() { otkrytRaschetRiskov(this); }
+    void priFormirovaniiAkta() { otkrytFormirovanieAktaOtsenki(this, table, statusBar()); }
+
 
     void priFormirovaniiFailaRiska() {
         try {
@@ -248,44 +378,45 @@ private:
         pokazatSoobshchenieInfo(this, "О программе", "АС \"Аудит-УК\" - учет и анализ проверок управляющих компаний");
     }
 
-    void priEksporteVTekst() {
+    
+    void priEksporteVJson() {
         try {
             if (!fileSuschestvuet(MAIN_DATA_FILE)) {
                 throw ErrorOtkrytiaFile("Экспорт записей", MAIN_DATA_FILE);
             }
 
-            QString path = QFileDialog::getSaveFileName(this, "Экспорт записей в текст", "audits_report.txt",
-                                                        "Текстовые файлы (*.txt);;Все файлы (*)");
+            QString path = QFileDialog::getSaveFileName(this, "Экспорт записей в JSON", "audits_export.json",
+                                                        "JSON файлы (*.json);;Все файлы (*)");
             if (path.isEmpty()) {
                 return;
             }
-            if (!path.endsWith(".txt")) {
-                path += ".txt";
+            if (!path.endsWith(".json")) {
+                path += ".json";
             }
 
-            size_t count = exportZapisiVTextFile(MAIN_DATA_FILE, path.toStdString());
-            pokazatSoobshchenieInfo(this, "Экспорт завершен",
+            size_t count = exportZapisiVJsonFile(MAIN_DATA_FILE, path.toStdString());
+            pokazatSoobshchenieInfo(this, "Экспорт в JSON завершен",
                         "Выгружено записей: " + to_string(count) + "\nФайл: " + path.toStdString());
-            statusBar()->showMessage(vStrokuQt("Экспортировано записей: " + to_string(count)));
+            statusBar()->showMessage(vStrokuQt("Экспортировано в JSON: " + to_string(count)));
         } catch (const exception &ex) {
-            pokazatOshibku(this, "Ошибка экспорта", ex.what());
+            pokazatOshibku(this, "Ошибка экспорта JSON", ex.what());
         }
     }
 
-    void priImporteIzTeksta() {
+    void priImporteIzJson() {
         try {
-            QString path = QFileDialog::getOpenFileName(this, "Импорт записей из текста", "",
-                                                        "Текстовые файлы (*.txt);;Все файлы (*)");
+            QString path = QFileDialog::getOpenFileName(this, "Импорт записей из JSON", "",
+                                                        "JSON файлы (*.json);;Все файлы (*)");
             if (path.isEmpty()) {
                 return;
             }
 
-            size_t imported = importZapisi_IzTextFile(path.toStdString(), MAIN_DATA_FILE);
-            pokazatSoobshchenieInfo(this, "Импорт завершен", "Добавлено записей из файла: " + to_string(imported));
-            statusBar()->showMessage(vStrokuQt("Импортировано записей: " + to_string(imported)));
+            size_t imported = importZapisi_IzJsonFile(path.toStdString(), MAIN_DATA_FILE);
+            pokazatSoobshchenieInfo(this, "Импорт из JSON завершен", "Добавлено записей из файла: " + to_string(imported));
+            statusBar()->showMessage(vStrokuQt("Импортировано из JSON: " + to_string(imported)));
             pokazatSoderzhimoeFaila(MAIN_DATA_FILE, "Файл: " + MAIN_DATA_FILE, false);
         } catch (const exception &ex) {
-            pokazatOshibku(this, "Ошибка импорта", ex.what());
+            pokazatOshibku(this, "Ошибка импорта JSON", ex.what());
         }
     }
 
@@ -319,8 +450,8 @@ private:
         fileMenu->addAction("Сформировать файл риска", this, &GlavnoeOknoAudita::priFormirovaniiFailaRiska);
         fileMenu->addAction("Просмотреть файл риска", this, &GlavnoeOknoAudita::priProsmotreFailaRiska);
         fileMenu->addSeparator();
-        fileMenu->addAction("Экспорт записей в текст (.txt)...", this, &GlavnoeOknoAudita::priEksporteVTekst);
-        fileMenu->addAction("Импорт записей из текста (.txt)...", this, &GlavnoeOknoAudita::priImporteIzTeksta);
+        fileMenu->addAction("Экспорт записей в JSON (.json)...", this, &GlavnoeOknoAudita::priEksporteVJson);
+        fileMenu->addAction("Импорт записей из JSON (.json)...", this, &GlavnoeOknoAudita::priImporteIzJson);
         fileMenu->addSeparator();
         fileMenu->addAction("Выход", this, &GlavnoeOknoAudita::priVykhodeIzProgrammy);
 
@@ -336,6 +467,7 @@ private:
         analysisMenu->addAction("Фильтрация...", this, &GlavnoeOknoAudita::priFiltratsiiZapisey);
         analysisMenu->addSeparator();
         analysisMenu->addAction("Расчет рисков УК...", this, &GlavnoeOknoAudita::priRascheteRiskov);
+        analysisMenu->addAction("Сформировать акт оценки ИБ...", this, &GlavnoeOknoAudita::priFormirovaniiAkta);
 
         QMenu *helpMenu = menuBar()->addMenu("Справка");
         helpMenu->addAction("О программе", this, &GlavnoeOknoAudita::priOtkrytiiSpravki);
@@ -356,12 +488,41 @@ public:
         rootLayout->setSpacing(8);
 
         QFrame *sidePanel = new QFrame();
-        sidePanel->setFixedWidth(250);
+        sidePanel->setFixedWidth(255);
         sidePanel->setFrameShape(QFrame::StyledPanel);
 
         QVBoxLayout *sideLayout = new QVBoxLayout(sidePanel);
         sideLayout->setContentsMargins(6, 6, 6, 6);
         sideLayout->setSpacing(4);
+
+        QFrame *profileCard = new QFrame();
+        profileCard->setMinimumHeight(62);
+    profileCard->setFrameShape(QFrame::StyledPanel);
+        profileCard->setStyleSheet("QFrame { background: #eef2f7; border-radius: 5px; }");
+        QHBoxLayout *profileLayout = new QHBoxLayout(profileCard);
+        profileLayout->setContentsMargins(6, 6, 6, 6);
+
+        avatarLabel = new QLabel();
+        avatarLabel->setFixedSize(48, 48);
+        profileLayout->addWidget(avatarLabel);
+
+        QVBoxLayout *profileTextCol = new QVBoxLayout();
+        userLoginLabel = new QLabel("Аудитор");
+        QFont userFont = userLoginLabel->font();
+        userFont.setBold(true);
+        userLoginLabel->setFont(userFont);
+
+        QPushButton *profileBtn = new QPushButton("Профиль / Аватар");
+        profileBtn->setMinimumHeight(22);
+        connect(profileBtn, &QPushButton::clicked, this, &GlavnoeOknoAudita::priOtkrytiiProfilya);
+
+        profileTextCol->addWidget(userLoginLabel);
+        profileTextCol->addWidget(profileBtn);
+        profileLayout->addLayout(profileTextCol);
+
+        sideLayout->addWidget(profileCard);
+        obnovitKartochkuProfilya();
+
 
         dobavitZagolovokPaneli(sideLayout, "Файлы данных");
         dobavitKnopkuPaneli(sideLayout, "1. Создать исходный файл", &GlavnoeOknoAudita::priSozdaniiNovogoFaila);
@@ -381,6 +542,8 @@ public:
 
         QPushButton *riskBtn = dobavitKnopkuPaneli(sideLayout, "11. Расчет рисков УК", &GlavnoeOknoAudita::priRascheteRiskov);
         riskBtn->setObjectName("primaryButton");
+        dobavitKnopkuPaneli(sideLayout, "12. Сформировать акт оценки", &GlavnoeOknoAudita::priFormirovaniiAkta);
+
 
         sideLayout->addStretch();
 
@@ -422,7 +585,7 @@ int zapustitPrilozhenie(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setStyle("Fusion");
     app.setStyleSheet(
-        "QPushButton { padding: 5px 6px; border: 1px solid #b5bec7; border-radius: 3px; background: #f3f5f7; }"
+        "QPushButton { padding: 3px 6px; border: 1px solid #b5bec7; border-radius: 3px; background: #f3f5f7; }"
         "QPushButton:hover { background: #e3ecf7; border-color: #3b7ddd; }"
         "QPushButton#primaryButton { background: #2b6cb0; color: white; font-weight: bold; border-color: #2c5282; }"
         "QPushButton#primaryButton:hover { background: #2c5282; }"

@@ -42,6 +42,8 @@ void obnovitZapisVFaile(const string& fileName, size_t oneBasedIndex, const Kart
 void udalitZapisIzFaila(const string& fileName, size_t oneBasedIndex);
 
 size_t naytiZapisiPoInn(const string& fileName, const string& inn, const function<void(const KartochkaAudita&)>& onMatch);
+size_t naytiZapisiPoNazvaniyu(const string& fileName, const string& namePart,
+                                const function<void(const KartochkaAudita&)>& onMatch);
 size_t sformirovatFailRiska(const string& sourceFile, const string& targetFile);
 
 vector<KartochkaAudita> poluchitOtsortirovannyeZapisi(const string& fileName, PoleSortirovki PoleSortirovki, bool ascending);
@@ -49,6 +51,6 @@ vector<KartochkaAudita> poluchitOtfiltrovannyeZapisi(const string& fileName, Fil
 
 ItogiRiskov rasschitat_Riski(const string& fileName, uint32_t scoreThreshold);
 void exportOtchetRiskovVTextFile(const string& filePath, uint32_t scoreThreshold, const ItogiRiskov& summary);
-size_t exportZapisiVTextFile(const string& sourceFile, const string& txtFilePath);
-size_t importZapisi_IzTextFile(const string& txtFilePath, const string& targetFile);
+size_t exportZapisiVJsonFile(const string& sourceFile, const string& jsonFilePath);
+size_t importZapisi_IzJsonFile(const string& jsonFilePath, const string& targetFile);
 

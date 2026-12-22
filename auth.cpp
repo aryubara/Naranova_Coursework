@@ -13,6 +13,7 @@ using namespace std;
 
 static const char MAGIC[4] = {'U', 'K', 'A', 'T'};
 static const uint32_t FORMAT_VER = 1;
+static string tekushchiyLogin = "auditor";
 
 struct KartochkaAvtorizatsii {
     char magic[4];
@@ -139,6 +140,10 @@ bool proveritVhod(const string& login, const string& password) {
             return false;
         }
     }
-
+    tekushchiyLogin = login;
     return true;
+    
+}
+string poluchitTekushchiyLogin() {
+    return tekushchiyLogin;
 }

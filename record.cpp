@@ -41,28 +41,43 @@ bool proveritId(uint32_t id, string& prichinaOshibki) {
     return true;
 }
 
-bool proveritInn(const string& inn, string& prichinaOshibki) {
+bool proveritInn(const string& inn, string& errorReason) {
     if (inn.size() != 10) {
-        prichinaOshibki = "ИНН должен состоять из 10 цифр";
+        errorReason = "ИНН должен состоять из 10 цифр";
         return false;
     }
     for (size_t i = 0; i < inn.size(); i++) {
         if (inn[i] < '0' || inn[i] > '9') {
-            prichinaOshibki = "ИНН должен содержать только цифры";
+            errorReason = "ИНН должен содержать только цифры";
             return false;
         }
     }
+
+    // Проверка контрольной суммы ИНН по алгоритму ФНС (10-я цифра)
+    int weights[9] = {2, 4, 10, 3, 5, 9, 4, 6, 8};
+    int sum = 0;
+    for (int i = 0; i < 9; i++) {
+        sum += (inn[i] - '0') * weights[i];
+    }
+    int controlDigit = (sum % 11) % 10;
+    int lastDigit = inn[9] - '0';
+
+    if (controlDigit != lastDigit) {
+        errorReason = "неверная контрольная сумма ИНН (не прошел проверку ФНС)";
+        return false;
+    }
+
     return true;
 }
 
-bool proveritCompanyName(const string& name, string& prichinaOshibki) {
+bool proveritCompanyName(const string& name, string& errorReason) {
     size_t len = poschitatSimvolyUtf8(name);
     if (len == 0) {
-        prichinaOshibki = "название УК не может быть пустым";
+        errorReason = "название УК не может быть пустым";
         return false;
     }
-    if (len > 63 || name.size() >= 128) {
-        prichinaOshibki = "название УК не должно превышать 63 символа";
+    if (len > 120 || name.size() >= 256) {
+        errorReason = "название УК не должно превышать 120 символов";
         return false;
     }
     return true;
@@ -139,6 +154,28 @@ bool proverit_IndexSootvetstviya(uint32_t score, string& prichinaOshibki) {
         return false;
     }
     return true;
+}
+int poschitatVypolnennyeFlazhki(const KartochkaAudita& zapis) {
+    int count = 0;
+    if (zapis.estReglamentIB) count++;
+    if (zapis.estKontrolBitrix24) count++;
+    if (zapis.estSredstvaZashchity) count++;
+    if (zapis.estZhurnalIncidentov) count++;
+    return count;
+}
+
+uint32_t poschitatIndexPoFlazhkam(const KartochkaAudita& zapis) {
+    int score = poschitatVypolnennyeFlazhki(zapis) * 20;
+
+    // Дополнительно до 20 баллов за отсутствие нарушений
+    int bonusZaNarusheniya = 20 - (int)(zapis.CountNarusheniy * 4);
+    if (bonusZaNarusheniya > 0) {
+        score += bonusZaNarusheniya;
+    }
+
+    if (score < 0) score = 0;
+    if (score > 100) score = 100;
+    return (uint32_t)score;
 }
 
 bool zapisKorrektna(const KartochkaAudita& zapis) {

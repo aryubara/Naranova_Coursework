@@ -4,6 +4,8 @@
 #include <QColor>
 #include <QComboBox>
 #include <QDialog>
+#include <QFile>
+#include <QTextBrowser>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -35,15 +37,22 @@ static QTableWidgetItem *sozdatYacheykuRiska(const QString &text, Qt::Alignment 
 
 void otkrytPoisk_po_Inn(QWidget *parent, QTableWidget *table, QLabel *viewTitleLabel, QStatusBar *statusBar) {
     QDialog dialog(parent);
-    dialog.setWindowTitle("Поиск по ИНН");
-    dialog.setMinimumWidth(380);
+    dialog.setWindowTitle("Поиск компании");
+    dialog.setMinimumWidth(420);
 
     QVBoxLayout *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel("Введите ИНН УК (10 цифр):"));
+    QFormLayout *form = new QFormLayout();
 
-    QLineEdit *innEdit = new QLineEdit();
-    innEdit->setPlaceholderText("5406123456");
-    layout->addWidget(innEdit);
+    QComboBox *modeBox = new QComboBox();
+    modeBox->addItem("По ИНН (10 цифр)", 1);
+    modeBox->addItem("По наименованию компании", 2);
+
+    QLineEdit *queryEdit = new QLineEdit();
+    queryEdit->setPlaceholderText("Введите ИНН или часть названия");
+
+    form->addRow("Критерий поиска:", modeBox);
+    form->addRow("Запрос:", queryEdit);
+    layout->addLayout(form);
 
     QHBoxLayout *btns = new QHBoxLayout();
     QPushButton *findBtn = new QPushButton("Найти");
@@ -54,17 +63,30 @@ void otkrytPoisk_po_Inn(QWidget *parent, QTableWidget *table, QLabel *viewTitleL
     btns->addWidget(cancelBtn);
     layout->addLayout(btns);
 
-    string keyInn;
+    int searchMode = 1;
+    string searchQuery;
     QObject::connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
     QObject::connect(findBtn, &QPushButton::clicked, &dialog, [&]() {
-        string val = izStrokiQt(innEdit->text());
-        string reason;
-        if (!proveritInn(val, reason)) {
-            pokazatPreduprezhdenie(&dialog, "Неверный ИНН", "Ошибка: " + reason);
-            innEdit->setFocus();
-            return;
+        string val = izStrokiQt(queryEdit->text());
+        int mode = modeBox->currentData().toInt();
+
+        if (mode == 1) {
+            string reason;
+            if (!proveritInn(val, reason)) {
+                pokazatPreduprezhdenie(&dialog, "Неверный ИНН", "Ошибка: " + reason);
+                queryEdit->setFocus();
+                return;
+            }
+        } else {
+            if (val.empty()) {
+                pokazatPreduprezhdenie(&dialog, "Пустой запрос", "Введите хотя бы один символ названия.");
+                queryEdit->setFocus();
+                return;
+            }
         }
-        keyInn = val;
+
+        searchMode = mode;
+        searchQuery = val;
         dialog.accept();
     });
 
@@ -74,14 +96,23 @@ void otkrytPoisk_po_Inn(QWidget *parent, QTableWidget *table, QLabel *viewTitleL
 
     try {
         table->setRowCount(0);
-        size_t found = naytiZapisiPoInn(MAIN_DATA_FILE, keyInn, [&](const KartochkaAudita &rec) {
-            dobavitStrokuVTablitsu(table, rec);
-        });
+        size_t found = 0;
 
-        viewTitleLabel->setText(vStrokuQt("Поиск по ИНН " + keyInn));
+        if (searchMode == 1) {
+            found = naytiZapisiPoInn(MAIN_DATA_FILE, searchQuery, [&](const KartochkaAudita &rec) {
+                dobavitStrokuVTablitsu(table, rec);
+            });
+            viewTitleLabel->setText(vStrokuQt("Поиск по ИНН: " + searchQuery));
+        } else {
+            found = naytiZapisiPoNazvaniyu(MAIN_DATA_FILE, searchQuery, [&](const KartochkaAudita &rec) {
+                dobavitStrokuVTablitsu(table, rec);
+            });
+            viewTitleLabel->setText(vStrokuQt("Поиск по названию: \"" + searchQuery + "\""));
+        }
+
         if (found == 0) {
             statusBar->showMessage("Совпадений не найдено");
-            pokazatSoobshchenieInfo(parent, "Поиск", "Записи с ИНН " + keyInn + " не найдены.");
+            pokazatSoobshchenieInfo(parent, "Поиск", "Подходящие записи не найдены.");
         } else {
             statusBar->showMessage(vStrokuQt("Найдено записей: " + to_string(found)));
         }
@@ -89,7 +120,6 @@ void otkrytPoisk_po_Inn(QWidget *parent, QTableWidget *table, QLabel *viewTitleL
         pokazatOshibku(parent, "Ошибка поиска", ex.what());
     }
 }
-
 void otkrytSortirovkuZapisey(QWidget *parent, QTableWidget *table, QLabel *viewTitleLabel, QStatusBar *statusBar) {
     QDialog dialog(parent);
     dialog.setWindowTitle("Сортировка записей");
@@ -368,4 +398,215 @@ void otkrytRaschetRiskov(QWidget *parent) {
     } catch (const exception &ex) {
         pokazatOshibku(parent, "Ошибка расчета", ex.what());
     }
+}
+void otkrytFormirovanieAktaOtsenki(QWidget *parent, QTableWidget *table, QStatusBar *statusBar) {
+    int selectedRow = table->currentRow();
+    if (selectedRow < 0) {
+        pokazatPreduprezhdenie(parent, "Выбор компании",
+                               "Сначала выделите нужную компанию в таблице, для которой нужно сформировать акт.");
+        return;
+    }
+
+    QTableWidgetItem *innItem = table->item(selectedRow, 1);
+    if (!innItem) {
+        return;
+    }
+
+    string targetInn = izStrokiQt(innItem->text());
+    KartochkaAudita foundRec = {};
+    bool isFound = false;
+
+    try {
+        naytiZapisiPoInn(MAIN_DATA_FILE, targetInn, [&](const KartochkaAudita &rec) {
+            if (!isFound) {
+                foundRec = rec;
+                isFound = true;
+            }
+        });
+    } catch (const exception &ex) {
+        pokazatOshibku(parent, "Ошибка чтения данных", ex.what());
+        return;
+    }
+
+    if (!isFound) {
+        pokazatOshibku(parent, "Ошибка", "Не удалось загрузить карточку выбранной компании из файла.");
+        return;
+    }
+
+    QDialog setupDlg(parent);
+    setupDlg.setWindowTitle("Формирование акта оценки аудита ИБ");
+    setupDlg.setMinimumWidth(440);
+
+    QVBoxLayout *setupLayout = new QVBoxLayout(&setupDlg);
+    QFormLayout *setupForm = new QFormLayout();
+
+    QLineEdit *auditorEdit = new QLineEdit();
+    auditorEdit->setPlaceholderText("Например: Иванов И.И., специалист по ИБ");
+    QComboBox *standardBox = new QComboBox();
+    standardBox->addItem("Приказ ФСТЭК России № 239 и ГОСТ Р 57580.1-2017");
+    standardBox->addItem("Приказ ФСТЭК России № 17 и ФЗ-152 «О персональных данных»");
+
+    setupForm->addRow("Аудитор (ФИО, должность):", auditorEdit);
+    setupForm->addRow("Нормативный стандарт:", standardBox);
+    setupLayout->addLayout(setupForm);
+
+    QHBoxLayout *setupBtns = new QHBoxLayout();
+    QPushButton *createBtn = new QPushButton("Сформировать документ");
+    QPushButton *cancelBtn = new QPushButton("Отмена");
+    createBtn->setDefault(true);
+    setupBtns->addStretch();
+    setupBtns->addWidget(createBtn);
+    setupBtns->addWidget(cancelBtn);
+    setupLayout->addLayout(setupBtns);
+
+    QObject::connect(cancelBtn, &QPushButton::clicked, &setupDlg, &QDialog::reject);
+    QObject::connect(createBtn, &QPushButton::clicked, &setupDlg, &QDialog::accept);
+
+    if (setupDlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QString auditorName = auditorEdit->text().trimmed();
+    if (auditorName.isEmpty()) {
+        auditorName = "Дежурный аудитор ИБ (АС «Аудит-УК»)";
+    }
+    QString standardName = standardBox->currentText();
+
+    int doneFlags = poschitatVypolnennyeFlazhki(foundRec);
+    QString verdictText;
+    QString verdictColor;
+    if (foundRec.IndexSootvetstviya >= 80 && foundRec.CountNarusheniy == 0 && doneFlags == 4) {
+        verdictText = "СООТВЕТСТВУЕТ ТРЕБОВАНИЯМ ИБ (Высокий уровень защищенности)";
+        verdictColor = "#1b5e20";
+    } else if (foundRec.IndexSootvetstviya >= 60 && foundRec.CountNarusheniy < 5) {
+        verdictText = "ОГРАНИЧЕННО СООТВЕТСТВУЕТ (Требуется устранение замечаний в плановом порядке)";
+        verdictColor = "#e65100";
+    } else {
+        verdictText = "НЕ СООТВЕТСТВУЕТ ТРЕБОВАНИЯМ (Критический риск ИБ, назначена внеплановая проверка)";
+        verdictColor = "#b71c1c";
+    }
+
+    QString recommendationsHtml = "<ul>";
+    if (!foundRec.estReglamentIB) {
+        recommendationsHtml += "<li>Разработать и утвердить внутренний регламент ИБ и политику парольной защиты.</li>";
+    }
+    if (!foundRec.estKontrolBitrix24) {
+        recommendationsHtml += "<li>Настроить разграничение прав доступа и аудит действий в портале Битрикс24.</li>";
+    }
+    if (!foundRec.estSredstvaZashchity) {
+        recommendationsHtml += "<li>Внедрить средства защиты информации (СЗИ) и регулярное резервное копирование.</li>";
+    }
+    if (!foundRec.estZhurnalIncidentov) {
+        recommendationsHtml += "<li>Ввести обязательный журнал регистрации и расследования инцидентов ИБ.</li>";
+    }
+    if (foundRec.CountNarusheniy > 0) {
+        recommendationsHtml += QString("<li>Устранить выявленные нарушения в количестве %1 шт.</li>").arg(foundRec.CountNarusheniy);
+    }
+    if (doneFlags == 4 && foundRec.CountNarusheniy == 0) {
+        recommendationsHtml += "<li>Нарушений не выявлено. Проводить плановый аудит 1 раз в год.</li>";
+    }
+    recommendationsHtml += "</ul>";
+
+    QString htmlDoc = QString(
+        "<html><head><meta charset='utf-8'>"
+        "<style>"
+        "body { font-family: 'Times New Roman', serif; font-size: 14px; color: #111; margin: 20px; }"
+        "h2 { text-align: center; margin-bottom: 4px; text-transform: uppercase; }"
+        ".sub { text-align: center; font-size: 12px; color: #444; margin-bottom: 18px; }"
+        "table { width: 100%; border-collapse: collapse; margin-top: 10px; margin-bottom: 14px; }"
+        "th, td { border: 1px solid #333; padding: 6px 8px; text-align: left; }"
+        "th { background-color: #f0f2f5; }"
+        ".verdict { padding: 10px; border: 2px solid %1; color: %1; font-weight: bold; text-align: center; margin: 12px 0; }"
+        ".signs { margin-top: 24px; }"
+        "</style></head><body>"
+        "<h2>Акт оценки соответствия требованиям информационной безопасности № %2</h2>"
+        "<div class='sub'>Сформировано в АС «Аудит-УК» на основании: %3</div>"
+        "<table>"
+        "<tr><th width='40%'>Наименование проверяемой организации</th><td><b>%4</b></td></tr>"
+        "<tr><th>ИНН организации (подтвержден по ЕГРЮЛ ФНС)</th><td>%5</td></tr>"
+        "<tr><th>Дата проведения аудита</th><td>%6</td></tr>"
+        "<tr><th>Количество обслуживаемых объектов (домов)</th><td>%7</td></tr>"
+        "<tr><th>Выявлено нарушений / Назначено штрафов</th><td>%8 нарушений / %9 руб.</td></tr>"
+        "<tr><th>Интегральный индекс соответствия ИБ</th><td><b>%10 из 100 баллов</b> (выполнено критериев: %11 из 4)</td></tr>"
+        "</table>"
+        "<b>Результаты проверки организационно-технических мер (чек-лист):</b>"
+        "<table>"
+        "<tr><th>Критерий проверки</th><th width='25%'>Статус выполнения</th></tr>"
+        "<tr><td>1. Внутренний регламент информационной безопасности</td><td>%12</td></tr>"
+        "<tr><td>2. Контроль доступа и действий пользователей в системе Битрикс24</td><td>%13</td></tr>"
+        "<tr><td>3. Внедрение средств защиты информации (СЗИ) и резервного копирования</td><td>%14</td></tr>"
+        "<tr><td>4. Ведение журнала регистрации инцидентов ИБ</td><td>%15</td></tr>"
+        "</table>"
+        "<div class='verdict'>ЗАКЛЮЧЕНИЕ АУДИТА: %16</div>"
+        "<b>Рекомендации по устранению несоответствий:</b>"
+        "%17"
+        "<div class='signs'>"
+        "<p>Аудитор: _________________________ / %18 /</p>"
+        "<p>Представитель проверяемой организации: _________________________ / ________________ /</p>"
+        "</div>"
+        "</body></html>"
+    )
+    .arg(verdictColor)
+    .arg(foundRec.id)
+    .arg(standardName.toHtmlEscaped())
+    .arg(vStrokuQt(foundRec.companyName).toHtmlEscaped())
+    .arg(foundRec.inn)
+    .arg(foundRec.auditDate)
+    .arg(foundRec.housesCount)
+    .arg(foundRec.CountNarusheniy)
+    .arg(QString::number(foundRec.summaShtrafov, 'f', 2))
+    .arg(foundRec.IndexSootvetstviya)
+    .arg(doneFlags)
+    .arg(foundRec.estReglamentIB ? "<b>Выполнено [✓]</b>" : "<span style='color:#b71c1c;'>Не выполнено [✗]</span>")
+    .arg(foundRec.estKontrolBitrix24 ? "<b>Выполнено [✓]</b>" : "<span style='color:#b71c1c;'>Не выполнено [✗]</span>")
+    .arg(foundRec.estSredstvaZashchity ? "<b>Выполнено [✓]</b>" : "<span style='color:#b71c1c;'>Не выполнено [✗]</span>")
+    .arg(foundRec.estZhurnalIncidentov ? "<b>Выполнено [✓]</b>" : "<span style='color:#b71c1c;'>Не выполнено [✗]</span>")
+    .arg(verdictText)
+    .arg(recommendationsHtml)
+    .arg(auditorName.toHtmlEscaped());
+
+    QDialog previewDlg(parent);
+    previewDlg.setWindowTitle("Предпросмотр Акта оценки ИБ");
+    previewDlg.resize(760, 620);
+
+    QVBoxLayout *prevLayout = new QVBoxLayout(&previewDlg);
+    QTextBrowser *browser = new QTextBrowser();
+    browser->setHtml(htmlDoc);
+    prevLayout->addWidget(browser);
+
+    QHBoxLayout *prevBtns = new QHBoxLayout();
+    QPushButton *saveHtmlBtn = new QPushButton("Сохранить акт в файл (.html)");
+    QPushButton *closeBtn = new QPushButton("Закрыть");
+    saveHtmlBtn->setDefault(true);
+    prevBtns->addStretch();
+    prevBtns->addWidget(saveHtmlBtn);
+    prevBtns->addWidget(closeBtn);
+    prevLayout->addLayout(prevBtns);
+
+    QObject::connect(closeBtn, &QPushButton::clicked, &previewDlg, &QDialog::accept);
+    QObject::connect(saveHtmlBtn, &QPushButton::clicked, &previewDlg, [&]() {
+        QString defaultName = QString("Akt_Otsenki_IB_%1.html").arg(foundRec.inn);
+        QString filePath = QFileDialog::getSaveFileName(&previewDlg, "Сохранить акт оценки", defaultName,
+                                                        "HTML документ (*.html);;Все файлы (*)");
+        if (filePath.isEmpty()) {
+            return;
+        }
+        if (!filePath.endsWith(".html")) {
+            filePath += ".html";
+        }
+
+        QFile outFile(filePath);
+        if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            pokazatOshibku(&previewDlg, "Ошибка сохранения", "Не удалось записать файл акта.");
+            return;
+        }
+        outFile.write(htmlDoc.toUtf8());
+        outFile.close();
+
+        pokazatSoobshchenieInfo(&previewDlg, "Акт сохранен",
+                                "Официальный акт оценки успешно сохранен в файл:\n" + filePath.toStdString());
+        statusBar->showMessage("Сформирован акт оценки для ИНН " + QString(foundRec.inn));
+    });
+
+    previewDlg.exec();
 }
